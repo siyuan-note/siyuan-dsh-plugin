@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import test from "node:test";
+import { apply, Config } from "../src/index.js";
+import { createSiYuan, defaultEndpoint } from "../src/siyuan.js";
+
+const blockID = "20261210123456-abc1234";
+const testToken = "fixture-token";
+
+async function serve(t, options = {}) {
+    const calls = [];
+    const server = createServer(async (req, res) => {
+        if (req.method !== "POST" || req.url !== "/mcp") {
+            res.writeHead(405).end();
+            return;
+        }
+        if (req.headers.authorization !== `Token ${testToken}`) {
+            res.writeHead(401).end("Access denied for test token");
+            return;
+        }
+        let bytes = "";
+        for await (const chunk of req) bytes += chunk;
+        const message = JSON.parse(bytes);
+        if (message.id === undefined) {
+            res.writeHead(202).end();
+            return;
+        }
+
+        const reply = { jsonrpc: "2.0", id: message.id };
+        switch (message.method) {
+            case "initialize":
+                reply.result = {
+                    protocolVersion: "2025-11-25",
+                    capabilities: { tools: {} },
+                    serverInfo: { name: "SiYuan", version: "3.9.0" },
+                };
+                break;
+            case "tools/list":
+                reply.result = {
+                    tools: (options.tools ?? ["search", "block"]).map((name) => ({
+                        name, inputSchema: { type: "object" },
+                    })),
+                };
+                break;
+            case "tools/call":
+                calls.push(message.params);
+                reply.result = {
+                    content: [{ type: "text", text: message.params.name === "search" ? `  id: ${blockID}` : "# A fixture note" }],
+                };
+                break;
+            default:
+                reply.error = { code: -32601, message: "Method not found" };
+        }
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    return { url: `http://127.0.0.1:${server.address().port}/mcp`, calls };
+}
+
+test("registers the read tools and checks the MCP connection through the slash command", async (t) => {
+    const { url, calls } = await serve(t);
+    const tools = new Map();
+    let command;
+    let token = testToken;
+    apply({
+        credentials: { resolve: async (ref) => {
+            assert.equal(ref, "SIYUAN_API_TOKEN");
+            return { value: token };
+        } },
+        tools: { register: (tool) => tools.set(tool.name, tool) },
+        inject: (_services, register) => register({ commands: { register: (value) => { command = value; } } }),
+    }, Config({ url }));
+
+    assert.equal(Config({}).url, defaultEndpoint);
+    assert.deepEqual([...tools.keys()], ["siyuan_search", "siyuan_read"]);
+    assert.equal(command.name, "siyuan-status");
+    assert.match((await command.handler({})).text, /SiYuan 3\.9\.0 connected/);
+    assert.match(await tools.get("siyuan_search").execute({ query: " fixture " }, {}), new RegExp(blockID));
+    const body = await tools.get("siyuan_read").execute({ id: blockID }, {});
+    assert.ok(body.includes(`${new URL("/", url)}?id=${blockID}`));
+    assert.ok(body.includes(`siyuan://blocks/${blockID}`));
+    assert.ok(body.includes("# A fixture note"));
+    assert.deepEqual(calls, [
+        { name: "search", arguments: { action: "fulltext", query: "fixture", method: 0, page: 1, pageSize: 10 } },
+        { name: "block", arguments: { action: "get_kramdown", id: blockID } },
+    ]);
+
+    token = "rejected-token";
+    const status = await command.handler({});
+    assert.equal(status.kind, "error");
+    assert.match(status.text, /denied access/);
+    assert.ok(!status.text.includes(token));
+});
+
+test("reports missing SiYuan tools and rejects invalid input before a request", async (t) => {
+    const { url, calls } = await serve(t, { tools: ["search"] });
+    const siyuan = createSiYuan({ url, resolveToken: async () => testToken });
+    await assert.rejects(siyuan.status(), /Enable the search and block tools/);
+    assert.throws(() => siyuan.search({ query: "", page: 1 }), /search text/);
+    assert.throws(() => siyuan.read({ id: "invalid" }), /block or document ID/);
+    assert.deepEqual(calls, []);
+});
+
+test("never follows redirects with the SiYuan token", async (t) => {
+    let forwarded = false;
+    const server = createServer((req, res) => {
+        if (req.url === "/mcp") res.writeHead(307, { Location: "/other" }).end();
+        else {
+            forwarded = true;
+            res.writeHead(500).end();
+        }
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const url = `http://127.0.0.1:${server.address().port}/mcp`;
+    const siyuan = createSiYuan({ url, resolveToken: async () => testToken });
+    await assert.rejects(siyuan.status(), /reachable without a redirect/);
+    assert.equal(forwarded, false);
+});
