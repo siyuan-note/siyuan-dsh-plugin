@@ -3,6 +3,21 @@ window.__ModuleLoader__.load({
     factory(require) {
         const { createElement: h, useEffect, useRef, useState } = require("react");
         const { Button } = require("@deepseek-ai/dsh-client-ui-primitives");
+        const stylesheet = `
+            .siyuan-connection { display: grid; gap: 12px; font-size: 13px; }
+            .siyuan-connection :is(h3, p) { margin: 0; }
+            .siyuan-connection form { display: grid; gap: 12px; max-width: 480px; }
+            .siyuan-connection label { display: grid; gap: 6px; }
+            .siyuan-connection input:not([type=checkbox]) {
+                min-width: 0; min-height: 34px; box-sizing: border-box; padding: 6px 10px;
+                background: transparent; color: inherit; font: inherit; border-radius: 6px;
+                border: 1px solid var(--dsw-alias-border-l1);
+            }
+            .siyuan-connection small { color: var(--dsw-alias-label-secondary); }
+            .siyuan-connection .siyuan-remove-token { display: flex; align-items: center; }
+            .siyuan-connection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+            .siyuan-connection [role=alert] { color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+        `;
         const dictionary = {
             en: {
                 title: "SiYuan connection", url: "MCP URL", token: "SiYuan API token",
@@ -119,6 +134,12 @@ window.__ModuleLoader__.load({
             inject: ["connection", "locale", "slots"],
             apply(ctx) {
                 ctx.effect(() => ctx.locale.register("siyuanConnection", dictionary));
+                ctx.effect(() => {
+                    const style = document.createElement("style");
+                    style.textContent = stylesheet;
+                    document.head.append(style);
+                    return () => style.remove();
+                });
                 ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
                     name: "plugins.bundle.config",
                     key: "siyuan-dsh-plugin",
@@ -136,21 +157,4 @@ window.__ModuleLoader__.load({
             },
         };
     },
-    meta: () => ({ stylesheets: {
-        "siyuan-connection.css": { text: () => `
-            .siyuan-connection { display: grid; gap: 12px; font-size: 13px; }
-            .siyuan-connection :is(h3, p) { margin: 0; }
-            .siyuan-connection form { display: grid; gap: 12px; max-width: 480px; }
-            .siyuan-connection label { display: grid; gap: 6px; }
-            .siyuan-connection input:not([type=checkbox]) {
-                min-width: 0; min-height: 34px; box-sizing: border-box; padding: 6px 10px;
-                background: transparent; color: inherit; font: inherit; border-radius: 6px;
-                border: 1px solid var(--dsw-alias-border-l1);
-            }
-            .siyuan-connection small { color: var(--dsw-alias-label-secondary); }
-            .siyuan-connection .siyuan-remove-token { display: flex; align-items: center; }
-            .siyuan-connection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-            .siyuan-connection [role=alert] { color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
-        ` },
-    } }),
 });
