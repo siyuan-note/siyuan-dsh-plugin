@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
     id: "siyuan-dsh-plugin",
     factory(require) {
         const { createElement: h, useEffect, useRef, useState } = require("react");
-        const { Button } = require("@deepseek-ai/dsh-client-ui-primitives/client");
+        const { Button } = require("@deepseek-ai/dsh-client-ui-primitives");
         const dictionary = {
             en: {
                 title: "SiYuan connection", url: "MCP URL", token: "SiYuan API token",
