@@ -1,7 +1,8 @@
-import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import Schema from "@deepseek-ai/schemastery";
-import { createSiYuan, defaultEndpoint } from "./siyuan.js";
+import { createConnectionSettings } from "./settings.js";
+import { registerSettingsRoute } from "./settings-route.js";
+import { defaultEndpoint } from "./siyuan.js";
 
 export const name = "siyuan-dsh-plugin";
 export const inject = ["credentials", "tools"];
@@ -10,17 +11,18 @@ export const Config = Schema.object({
     url: Schema.string().default(defaultEndpoint).description("SiYuan MCP endpoint ending in /mcp"),
 });
 
-const apiToken = credentialRef("SIYUAN_API_TOKEN");
-
 const textOutput = {
     schema: { type: "string" },
     render: (_args, value) => [{ type: "text", text: value }],
 };
 
 export function apply(ctx, config) {
-    const siyuan = createSiYuan({
-        url: config.url,
-        resolveToken: async () => (await ctx.credentials.resolve(apiToken))?.value,
+    const settings = createConnectionSettings(ctx.credentials, config.url);
+    ctx.inject(["connection"], (scope) => {
+        scope.effect(() => {
+            const registration = Promise.resolve(registerSettingsRoute(scope.connection, settings));
+            return async () => (await registration)();
+        });
     });
 
     ctx.tools.register(defineTool({
@@ -31,7 +33,7 @@ export function apply(ctx, config) {
             page: { type: "integer", description: "Result page from 1 to 100, defaults to 1" },
         },
         output: textOutput,
-        execute: (args, { signal }) => siyuan.search(args, signal),
+        execute: async (args, { signal }) => (await settings.client()).search(args, signal),
     }));
 
     ctx.tools.register(defineTool({
@@ -41,7 +43,7 @@ export function apply(ctx, config) {
             id: { type: "string", required: true, description: "SiYuan block or document ID" },
         },
         output: textOutput,
-        execute: (args, { signal }) => siyuan.read(args, signal),
+        execute: async (args, { signal }) => (await settings.client()).read(args, signal),
     }));
 
     ctx.inject(["commands"], (scope) => {
@@ -51,7 +53,7 @@ export function apply(ctx, config) {
             recordInput: false,
             async handler({ signal }) {
                 try {
-                    return { kind: "success", text: await siyuan.status(signal) };
+                    return { kind: "success", text: await (await settings.client()).status(signal) };
                 } catch (error) {
                     return { kind: "error", text: signal?.aborted ? "The connection check was cancelled." : error.message };
                 }

@@ -1,9 +1,14 @@
 {
   "name": "siyuan-dsh-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "SiYuan plugin for DeepSeek Harness",
   "type": "module",
   "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
@@ -12,12 +17,21 @@
   "keywords": ["siyuan", "dsh-plugin", "deepseek-harness", "mcp"],
   "files": ["src", "cordis.patch.yml", "README.zh-CN.md"],
   "engines": {
-    "node": "^24.22.3 || >=26.13.1",
-    "dsh": "0.2.3-alpha.4"
+    "node": ">=22",
+    "dsh": "0.2.2-rc.5 || 0.2.3-alpha.4"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
     }
   },
   "scripts": {
@@ -27,8 +41,8 @@
     "@modelcontextprotocol/client": "2.5.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-credentials": "0.2.3-alpha.4",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.5 || 0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5 || 0.2.3-alpha.4",
     "@deepseek-ai/schemastery": "~3.20.0-alpha.3"
   }
 }

@@ -1,0 +1,87 @@
+import { credentialKey, credentialRef } from "@deepseek-ai/dsh-credentials";
+import { createSiYuan, defaultEndpoint, parseEndpoint, SiYuanError } from "./siyuan.js";
+
+const connectionKey = credentialKey("siyuan-dsh-plugin", "connection");
+const legacyToken = credentialRef("SIYUAN_API_TOKEN");
+
+function validURL(value) {
+    try {
+        return parseEndpoint(value).href;
+    } catch {
+        return undefined;
+    }
+}
+
+function publicSettings(connection) {
+    return { url: validURL(connection.url) ?? defaultEndpoint, tokenConfigured: Boolean(connection.token) };
+}
+
+function storedConnection(record) {
+    if (record?.kind !== "grant") return undefined;
+    const { url, token } = record.payload;
+    if (typeof url !== "string" || (typeof token !== "string" && token !== null)) {
+        throw new SiYuanError("Could not read the saved SiYuan connection.");
+    }
+    return { url, token };
+}
+
+function editConnection(current, draft) {
+    const url = parseEndpoint(draft.url).href;
+    if (draft.removeToken) return { url, token: null };
+
+    const token = draft.token.trim();
+    if (token && (token.length > 4096 || !/^[!-~]+$/.test(token))) {
+        throw new SiYuanError("Enter a valid SiYuan API token.", "invalidToken");
+    }
+    if (token) return { url, token };
+
+    // 更换地址时不复用已保存的凭据。
+    if (url !== validURL(current.url) && current.token) {
+        throw new SiYuanError("Enter an API token for the new MCP URL or remove the saved token.", "changedURL");
+    }
+    return { url, token: current.token ?? null };
+}
+
+function clientFor(connection) {
+    return createSiYuan({ url: connection.url, resolveToken: async () => connection.token });
+}
+
+export function createConnectionSettings(credentials, legacyUrl) {
+    async function legacyConnection() {
+        const token = (await credentials.resolve(legacyToken))?.value?.trim();
+        return { url: legacyUrl, token };
+    }
+
+    async function currentConnection() {
+        try {
+            return storedConnection(await credentials.readRecord(connectionKey)) ?? await legacyConnection();
+        } catch {
+            throw new SiYuanError("Could not read the saved SiYuan connection.");
+        }
+    }
+
+    return {
+        async read() {
+            return publicSettings(await currentConnection());
+        },
+        async save(draft) {
+            const fallback = await legacyConnection();
+            const record = await credentials.modifyRecord(connectionKey, async (current) => {
+                const previous = storedConnection(current);
+                const next = editConnection(previous ?? fallback, draft);
+                if (!previous && !draft.removeToken && !draft.token.trim() && next.url === validURL(fallback.url)) {
+                    // 沿用旧配置时不把环境变量中的 Token 写入磁盘。
+                    return undefined;
+                }
+                return { kind: "grant", payload: next };
+            });
+            return publicSettings(storedConnection(record) ?? fallback);
+        },
+        async test(draft, signal) {
+            return clientFor(editConnection(await currentConnection(), draft)).status(signal);
+        },
+        async client() {
+            return clientFor(await currentConnection());
+        },
+    };
+}

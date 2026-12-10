@@ -6,20 +6,25 @@ const blockID = /^\d{14}-[a-z0-9]{7}$/;
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const maxReadLength = 40_000;
 
-class SiYuanError extends Error {}
+export class SiYuanError extends Error {
+    constructor(message, code = "unavailable") {
+        super(message);
+        this.code = code;
+    }
+}
 
 export function parseEndpoint(value) {
     let endpoint;
     try {
         endpoint = new URL(value);
     } catch {
-        throw new SiYuanError("Enter a complete SiYuan MCP URL ending in /mcp.");
+        throw new SiYuanError("Enter a complete SiYuan MCP URL ending in /mcp.", "invalidURL");
     }
     const allowedProtocol = endpoint.protocol === "https:" ||
         (endpoint.protocol === "http:" && loopbackHosts.has(endpoint.hostname));
     if (!allowedProtocol || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
         !endpoint.pathname.endsWith("/mcp")) {
-        throw new SiYuanError("Use a SiYuan URL ending in /mcp with HTTPS or local loopback HTTP. Omit credentials, query and fragment.");
+        throw new SiYuanError("Use a SiYuan URL ending in /mcp with HTTPS or local loopback HTTP. Omit credentials, query and fragment.", "invalidURL");
     }
     return endpoint;
 }
@@ -46,7 +51,7 @@ export function createSiYuan({ url, resolveToken }) {
             throw new SiYuanError("Could not read the Harness credentials store.");
         }
         if (!token || !/^[!-~]+$/.test(token)) {
-            throw new SiYuanError("Set SIYUAN_API_TOKEN in the Harness credentials store.");
+            throw new SiYuanError("Set a SiYuan API token in the plugin settings or set SIYUAN_API_TOKEN.", "missingToken");
         }
 
         const deadline = AbortSignal.timeout(15_000);
@@ -73,9 +78,9 @@ export function createSiYuan({ url, resolveToken }) {
         } catch (error) {
             callerSignal?.throwIfAborted();
             if (error instanceof SiYuanError) throw error;
-            if (denied) throw new SiYuanError("SiYuan denied access. Check the API Token and workspace access.");
-            if (deadline.aborted) throw new SiYuanError("The SiYuan MCP request timed out.");
-            throw new SiYuanError("Could not communicate with SiYuan. Check that SiYuan is running and the MCP URL is reachable without a redirect.");
+            if (denied) throw new SiYuanError("SiYuan denied access. Check the API Token and workspace access.", "denied");
+            if (deadline.aborted) throw new SiYuanError("The SiYuan MCP request timed out.", "timeout");
+            throw new SiYuanError("Could not communicate with SiYuan. Check that SiYuan is running and the MCP URL is reachable without a redirect.", "unreachable");
         } finally {
             try {
                 if (transport.sessionId) await transport.terminateSession();
@@ -93,7 +98,7 @@ export function createSiYuan({ url, resolveToken }) {
                 const { tools } = await client.listTools(undefined, options);
                 const names = new Set(tools.map((tool) => tool.name));
                 if (!names.has("search") || !names.has("block")) {
-                    throw new SiYuanError("Connected to the MCP endpoint. Enable the search and block tools in SiYuan's MCP exposure settings.");
+                    throw new SiYuanError("Connected to the MCP endpoint. Enable the search and block tools in SiYuan's MCP exposure settings.", "missingTools");
                 }
                 const version = client.getServerVersion()?.version;
                 return `SiYuan${version ? ` ${version}` : ""} connected at ${endpoint.href}. Search and block tools are available.`;

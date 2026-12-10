@@ -3,10 +3,27 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { apply, Config } from "../src/index.js";
+import { createConnectionSettings } from "../src/settings.js";
+import { registerSettingsRoute } from "../src/settings-route.js";
 import { createSiYuan, defaultEndpoint } from "../src/siyuan.js";
 
 const blockID = "20261210123456-abc1234";
 const testToken = "fixture-token";
+
+function credentials(resolve) {
+    let record;
+    return {
+        async resolve(ref) {
+            assert.equal(ref, "SIYUAN_API_TOKEN");
+            return { value: resolve() };
+        },
+        readRecord: async () => record,
+        async modifyRecord(_key, mutate) {
+            record = (await mutate(record)) ?? record;
+            return record;
+        },
+    };
+}
 
 async function serve(t, options = {}) {
     const calls = [];
@@ -65,12 +82,11 @@ test("registers the read tools and checks the MCP connection through the slash c
     let command;
     let token = testToken;
     apply({
-        credentials: { resolve: async (ref) => {
-            assert.equal(ref, "SIYUAN_API_TOKEN");
-            return { value: token };
-        } },
+        credentials: credentials(() => token),
         tools: { register: (tool) => tools.set(tool.name, tool) },
-        inject: (_services, register) => register({ commands: { register: (value) => { command = value; } } }),
+        inject: ([service], register) => {
+            if (service === "commands") register({ commands: { register: (value) => { command = value; } } });
+        },
     }, Config({ url }));
 
     assert.equal(Config({}).url, defaultEndpoint);
@@ -118,4 +134,52 @@ test("never follows redirects with the SiYuan token", async (t) => {
     const siyuan = createSiYuan({ url, resolveToken: async () => testToken });
     await assert.rejects(siyuan.status(), /reachable without a redirect/);
     assert.equal(forwarded, false);
+});
+
+test("tests a draft without saving it and keeps a saved token bound to its URL", async (t) => {
+    const { url } = await serve(t);
+    const store = credentials(() => testToken);
+    const settings = createConnectionSettings(store, url);
+    const initial = { url, tokenConfigured: true };
+    assert.deepEqual(await settings.read(), initial);
+    assert.deepEqual(await settings.save({ url, token: "", removeToken: false }), initial);
+    assert.equal(await store.readRecord(), undefined);
+
+    const next = await serve(t);
+    const draft = { url: next.url, token: "", removeToken: false };
+    await assert.rejects(settings.test(draft), /token for the new MCP URL/);
+    await assert.rejects(settings.save(draft), /token for the new MCP URL/);
+    assert.deepEqual(await settings.read(), initial);
+
+    draft.token = testToken;
+    assert.match(await settings.test(draft), /connected/);
+    assert.deepEqual(await settings.read(), initial);
+    assert.deepEqual(await settings.save(draft), { url: next.url, tokenConfigured: true });
+    assert.match(await (await settings.client()).status(), new RegExp(new URL(next.url).port));
+    assert.deepEqual(await settings.save({ ...draft, removeToken: true }), { url: next.url, tokenConfigured: false });
+    await assert.rejects((await settings.client()).status(), /SIYUAN_API_TOKEN/);
+});
+
+test("settings RPC returns no saved token and does not expose storage errors", async () => {
+    const store = credentials(() => testToken);
+    const settings = createConnectionSettings(store, defaultEndpoint);
+    let route;
+    registerSettingsRoute({ fetch: { register: (value) => { route = value; } } }, settings);
+    async function call(action, draft) {
+        const response = await route.fetch(new Request(`http://localhost${route.path}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "client-request", method: "siyuan-dsh-plugin/settings", rpcId: "1", payload: { action, draft } }),
+        }));
+        return (await response.json()).result;
+    }
+
+    assert.deepEqual(await call("read"), { ok: true, value: { url: defaultEndpoint, tokenConfigured: true } });
+    assert.equal((await call("save", { url: defaultEndpoint })).ok, false);
+    const draft = { url: defaultEndpoint, token: "a-new-token", removeToken: false };
+    assert.deepEqual(await call("save", draft), { ok: true, value: { url: defaultEndpoint, tokenConfigured: true } });
+    store.modifyRecord = async () => { throw new Error(`Failed to store ${draft.token}`); };
+    const failed = await call("save", draft);
+    assert.equal(failed.ok, false);
+    assert.ok(!JSON.stringify(failed).includes(draft.token));
 });
