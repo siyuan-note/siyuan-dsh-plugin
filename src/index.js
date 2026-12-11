@@ -1,8 +1,9 @@
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import Schema from "@deepseek-ai/schemastery";
-import { createConnectionSettings } from "./settings.js";
+import { clientFor, createConnectionSettings } from "./settings.js";
 import { registerSettingsRoute } from "./settings-route.js";
 import { defaultEndpoint } from "./siyuan.js";
+import { createToolCatalog } from "./tool-catalog.js";
 
 export const name = "siyuan-dsh-plugin";
 export const inject = ["credentials", "tools"];
@@ -18,9 +19,19 @@ const textOutput = {
 
 export function apply(ctx, config) {
     const settings = createConnectionSettings(ctx.credentials, config.url);
+    const catalog = createToolCatalog(ctx, settings);
+    ctx.effect(() => {
+        void catalog.refresh();
+        const timer = setInterval(() => void catalog.refresh(), 30_000);
+        timer.unref();
+        return () => {
+            clearInterval(timer);
+            catalog.dispose();
+        };
+    });
     ctx.inject(["connection"], (scope) => {
         scope.effect(() => {
-            const registration = Promise.resolve(registerSettingsRoute(scope.connection, settings));
+            const registration = Promise.resolve(registerSettingsRoute(scope.connection, settings, () => void catalog.refresh()));
             return async () => (await registration)();
         });
     });
@@ -53,7 +64,8 @@ export function apply(ctx, config) {
             recordInput: false,
             async handler({ signal }) {
                 try {
-                    return { kind: "success", text: await (await settings.client()).status(signal) };
+                    const connection = await settings.connection();
+                    return { kind: "success", text: await clientFor(connection).status(signal, connection.fullAccess) };
                 } catch (error) {
                     return { kind: "error", text: signal?.aborted ? "The connection check was cancelled." : error.message };
                 }

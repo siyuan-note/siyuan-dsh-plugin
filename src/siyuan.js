@@ -29,6 +29,23 @@ export function parseEndpoint(value) {
     return endpoint;
 }
 
+async function listExposedTools(client, options) {
+    const tools = new Map();
+    const seenCursors = new Set();
+    let cursor;
+    do {
+        const page = await client.listTools(cursor ? { cursor } : undefined, options);
+        for (const tool of page.tools) {
+            if (tools.has(tool.name)) throw new SiYuanError("SiYuan listed a duplicate MCP tool.");
+            tools.set(tool.name, tool);
+        }
+        cursor = page.nextCursor;
+        if (cursor && seenCursors.has(cursor)) throw new SiYuanError("SiYuan repeated an MCP tools page.");
+        if (cursor) seenCursors.add(cursor);
+    } while (cursor);
+    return [...tools.values()];
+}
+
 function textResult(result) {
     if (result.isError) {
         throw new SiYuanError("SiYuan could not read the requested content. Check that it exists and the notebook is accessible.");
@@ -41,7 +58,7 @@ function textResult(result) {
 }
 
 export function createSiYuan({ url, resolveToken }) {
-    async function request(operation, callerSignal) {
+    async function request(operation, callerSignal, timeout = 15_000) {
         const endpoint = parseEndpoint(url);
         callerSignal?.throwIfAborted();
         let token;
@@ -54,7 +71,7 @@ export function createSiYuan({ url, resolveToken }) {
             throw new SiYuanError("Set a SiYuan API token in the plugin settings or set SIYUAN_API_TOKEN.", "missingToken");
         }
 
-        const deadline = AbortSignal.timeout(15_000);
+        const deadline = AbortSignal.timeout(timeout);
         const signal = callerSignal ? AbortSignal.any([deadline, callerSignal]) : deadline;
         let denied = false;
         const transport = new StreamableHTTPClientTransport(endpoint, {
@@ -93,16 +110,35 @@ export function createSiYuan({ url, resolveToken }) {
     }
 
     return {
-        status(signal) {
+        status(signal, fullAccess = false) {
             return request(async (client, endpoint, options) => {
-                const { tools } = await client.listTools(undefined, options);
+                const tools = await listExposedTools(client, options);
                 const names = new Set(tools.map((tool) => tool.name));
-                if (!names.has("search") || !names.has("block")) {
+                if (fullAccess && names.size === 0) {
+                    throw new SiYuanError("Connected to the MCP endpoint. Expose at least one MCP tool in SiYuan.", "noExposedTools");
+                }
+                if (!fullAccess && (!names.has("search") || !names.has("block"))) {
                     throw new SiYuanError("Connected to the MCP endpoint. Enable the search and block tools in SiYuan's MCP exposure settings.", "missingTools");
                 }
                 const version = client.getServerVersion()?.version;
-                return `SiYuan${version ? ` ${version}` : ""} connected at ${endpoint.href}. Search and block tools are available.`;
+                const availability = fullAccess ? `${tools.length} MCP tools exposed.` : "Search and block tools are available.";
+                return `SiYuan${version ? ` ${version}` : ""} connected at ${endpoint.href}. ${availability}`;
             }, signal);
+        },
+        listTools(signal) {
+            return request((client, _endpoint, options) => listExposedTools(client, options), signal);
+        },
+        callTool(name, args, signal) {
+            let dispatched = false;
+            return request((client, _endpoint, options) => {
+                dispatched = true;
+                return client.callTool({ name, arguments: args }, options);
+            }, signal, 120_000).catch((error) => {
+                if (dispatched && !signal?.aborted && error instanceof SiYuanError && ["timeout", "unreachable"].includes(error.code)) {
+                    throw new SiYuanError("The SiYuan MCP result could not be confirmed. Check the workspace before retrying a write.", error.code);
+                }
+                throw error;
+            });
         },
         search({ query, page = 1 }, signal) {
             const keyword = query.trim();
